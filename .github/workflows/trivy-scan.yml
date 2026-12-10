@@ -1,0 +1,10 @@
+name: trivy-scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  trivy-scan:
+    uses: Autessa-Inc/.github/.github/workflows/trivy-scan.yml@main
