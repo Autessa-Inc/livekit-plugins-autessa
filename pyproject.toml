@@ -35,11 +35,11 @@ packages = ["livekit"]
 
 [tool.uv.sources]
 # Until the Autessa packages are on PyPI, take them from GitHub.
-autessa-core = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-core" }
-autessa-evals = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-evals" }
-autessa-firewall = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-firewall" }
-autessa-redact = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-redact" }
-autessa-cards = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "ee1d934b1b671804c17448053ea91095f0481833", subdirectory = "packages/autessa-cards" }
+autessa-core = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "9e9df586fd97c97eb81d1b9418829e9767e397b7", subdirectory = "packages/autessa-core" }
+autessa-evals = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "9e9df586fd97c97eb81d1b9418829e9767e397b7", subdirectory = "packages/autessa-evals" }
+autessa-firewall = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "9e9df586fd97c97eb81d1b9418829e9767e397b7", subdirectory = "packages/autessa-firewall" }
+autessa-redact = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "9e9df586fd97c97eb81d1b9418829e9767e397b7", subdirectory = "packages/autessa-redact" }
+autessa-cards = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "9e9df586fd97c97eb81d1b9418829e9767e397b7", subdirectory = "packages/autessa-cards" }
 
 [dependency-groups]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "respx>=0.21"]

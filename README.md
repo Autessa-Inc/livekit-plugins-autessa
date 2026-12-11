@@ -34,7 +34,7 @@ building on [LiveKit Agents](https://github.com/livekit/agents), the Autessa plu
 | Duress alerts | `on_duress=` a callback that alerts your team |
 | Ask to verify at a tool call | Nothing: the agent reads the challenge prompt, the tool waits for the answer, and it runs only if the answer passes (see **Challenges**). `challenge_tool_calls=False` refuses such calls with `ToolError` instead |
 
-> Early release (0.x): APIs may change before 1.0. Not on PyPI yet: install from GitHub as shown below.
+> Early release (0.x): APIs may change before 1.0.
 
 **Docs:** https://docs.autessa.com | **Get an API key:** https://builder.autessa.com/get-api-key | See your credits and limits in [Usage & limits](https://builder.autessa.com/company/usage).
 
@@ -60,18 +60,9 @@ ctx.add_shutdown_callback(grader.finish)  # grade before the job exits
 
 1. **Install:**
 
-   Today, install from GitHub, Autessa packages first. The repos are private for now, so you need read access to them. Sign in first: `gh auth login`, then `gh auth setup-git`.
-
    ```bash
-   pip install "autessa-core @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-core"
-   pip install "autessa-firewall @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-firewall"
-   pip install "autessa-redact @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-redact"
-   pip install "autessa-evals @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-evals"
-   pip install "autessa-cards @ git+https://github.com/Autessa-Inc/autessa-python@ee1d934b1b671804c17448053ea91095f0481833#subdirectory=packages/autessa-cards"
-   pip install "livekit-plugins-autessa @ git+https://github.com/Autessa-Inc/livekit-plugins-autessa"
+   pip install livekit-plugins-autessa
    ```
-
-   After release: `pip install livekit-plugins-autessa`
 
 2. **Set your key:**
 
