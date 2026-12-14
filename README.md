@@ -1,5 +1,7 @@
 # livekit-plugins-autessa
 
+The official Autessa plugin for [LiveKit Agents](https://docs.livekit.io/agents/): enterprise-grade AI firewall and PII redaction for production voice agents, connected to the Autessa platform with an Autessa API key.
+
 Voice agents get prompt-injected, hear card numbers, and are hard to check call by call. For teams
 building on [LiveKit Agents](https://github.com/livekit/agents), the Autessa plugin adds:
 
@@ -33,8 +35,6 @@ building on [LiveKit Agents](https://github.com/livekit/agents), the Autessa plu
 | Tools you change after the agent starts (`update_tools`) | `await firewall.check_tools(tools)`, then pass `firewall.guard_tools(tools)` to `update_tools` |
 | Duress alerts | `on_duress=` a callback that alerts your team |
 | Ask to verify at a tool call | Nothing: the agent reads the challenge prompt, the tool waits for the answer, and it runs only if the answer passes (see **Challenges**). `challenge_tool_calls=False` refuses such calls with `ToolError` instead |
-
-> Early release (0.x): APIs may change before 1.0.
 
 **Docs:** https://docs.autessa.com | **Get an API key:** https://builder.autessa.com/get-api-key | See your credits and limits in [Usage & limits](https://builder.autessa.com/company/usage).
 
