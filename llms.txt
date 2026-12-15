@@ -1,0 +1,22 @@
+# livekit-plugins-autessa
+
+> Official Autessa plugin for LiveKit Agents: firewall checks on what users say and what the agent replies, and call redaction (SecurePass).
+
+Install: pip install livekit-plugins-autessa
+
+- Install and quickstart: README.md
+- Site: https://autessa-inc.github.io/livekit-plugins-autessa/
+- Docs: https://docs.autessa.com
+- Docs for LLMs: https://docs.autessa.com/llms.txt
+- Get an API key: https://builder.autessa.com/get-api-key
+- Key: the AUTESSA_API_KEY environment variable
+
+## Related
+- All Autessa open source: https://autessa-inc.github.io/ (llms.txt: https://autessa-inc.github.io/llms.txt)
+- Python SDK: https://github.com/Autessa-Inc/autessa-python (pip install autessa-sdk)
+- Java SDK: https://github.com/Autessa-Inc/autessa-java (com.autessa:autessa-sdk)
+- TypeScript SDK: https://github.com/Autessa-Inc/autessa-js (npm install @autessa/sdk)
+- Autessa CDK (infrastructure as code): pip install autessa-cdk; npm install @autessa/cdk; com.autessa:autessa-cdk with the Maven plugin or Gradle plugin com.autessa.cdk
+- Integrations: langchain-autessa, pipecat-autessa, livekit-plugins-autessa, autessa-litellm-guardrail, autessa-ai-sdk, autessa-mcp
+- GitHub Actions: autessa-deploy-action, autessa-eval-action
+- Examples: https://github.com/Autessa-Inc/autessa-examples
