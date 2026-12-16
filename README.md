@@ -539,6 +539,8 @@ recorder.attach(session)                    # record both sides from now on
 ctx.add_shutdown_callback(recorder.finish)  # redact the full session when it ends
 ```
 
+Pass any other redaction option with `redact_options`, for example `redact_options={"payment_segment": False}` to silence only the card details and not the whole payment stretch, or `{"keep": ["8005550100"]}` for values that are never redacted.
+
 ### Grade calls
 
 #### What it is

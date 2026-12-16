@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -86,6 +86,8 @@ class AutessaRecorder:
         external_id: Your id for the session.
         language: ``en``, ``es`` or ``auto``.
         types: What to redact (default: your company's settings).
+        redact_options: Any other redaction option, in snake_case, for example
+            ``{"payment_segment": False}`` or ``{"keep": ["8005550100"]}``.
         sample_rate: The rate the recording is stored at (default 16000 Hz).
         chunk_seconds: Upload a chunk every this many seconds of audio (default 10).
         wait: In :meth:`finish`, wait for redaction to complete (default).
@@ -101,6 +103,7 @@ class AutessaRecorder:
         external_id: str | None = None,
         language: Literal["en", "es", "auto"] | None = None,
         types: Sequence[str] | None = None,
+        redact_options: Mapping[str, Any] | None = None,
         sample_rate: int = 16000,
         chunk_seconds: float = 10.0,
         webhook_url: str | None = None,
@@ -114,7 +117,8 @@ class AutessaRecorder:
             raise ValueError("chunk_seconds must be more than 0.")
         self._owns_redact = redact is None
         self._redact = redact or AsyncRedact(api_key)
-        self._create = {
+        self._create: dict[str, Any] = {
+            **(redact_options or {}),
             "external_id": external_id,
             "language": language,
             "webhook_url": webhook_url,

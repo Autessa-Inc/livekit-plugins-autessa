@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "livekit-plugins-autessa"
-version = "0.1.0"
+version = "0.1.1"
 description = "Autessa plugin for LiveKit Agents: check conversations with the AI Application Firewall and redact recordings with SecurePass, grade finished calls with Evals, and let your agent ask to pay with Agent Cards."
 readme = "README.md"
 license = "Apache-2.0"
@@ -22,7 +22,7 @@ classifiers = [
 dependencies = [
   "livekit-agents>=1.8.10,<2",
   "autessa-firewall>=0.1.0,<0.2",
-  "autessa-redact>=0.1.0,<0.2",
+  "autessa-redact>=0.1.1,<0.2",
   "autessa-evals>=0.1.0,<0.2",
   "autessa-cards>=0.1.0,<0.2",
 ]
@@ -35,11 +35,11 @@ packages = ["livekit"]
 
 [tool.uv.sources]
 # Until the Autessa packages are on PyPI, take them from GitHub.
-autessa-core = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "3deb022e239206719ee068ad3ef3c691f1a9317a", subdirectory = "packages/autessa-core" }
-autessa-evals = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "3deb022e239206719ee068ad3ef3c691f1a9317a", subdirectory = "packages/autessa-evals" }
-autessa-firewall = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "3deb022e239206719ee068ad3ef3c691f1a9317a", subdirectory = "packages/autessa-firewall" }
-autessa-redact = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "3deb022e239206719ee068ad3ef3c691f1a9317a", subdirectory = "packages/autessa-redact" }
-autessa-cards = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "3deb022e239206719ee068ad3ef3c691f1a9317a", subdirectory = "packages/autessa-cards" }
+autessa-core = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1dac355d1db4cc7fbe05de0442e6c4d10eca26e9", subdirectory = "packages/autessa-core" }
+autessa-evals = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1dac355d1db4cc7fbe05de0442e6c4d10eca26e9", subdirectory = "packages/autessa-evals" }
+autessa-firewall = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1dac355d1db4cc7fbe05de0442e6c4d10eca26e9", subdirectory = "packages/autessa-firewall" }
+autessa-redact = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1dac355d1db4cc7fbe05de0442e6c4d10eca26e9", subdirectory = "packages/autessa-redact" }
+autessa-cards = { git = "https://github.com/Autessa-Inc/autessa-python", rev = "1dac355d1db4cc7fbe05de0442e6c4d10eca26e9", subdirectory = "packages/autessa-cards" }
 
 [dependency-groups]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "respx>=0.21"]

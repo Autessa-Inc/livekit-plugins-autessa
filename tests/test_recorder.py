@@ -51,6 +51,7 @@ async def test_records_two_aligned_channels_and_finalizes():
         r = routes(router, uploaded)
         rec = AutessaRecorder(
             redact=AsyncRedact("kid:sec", base_url=BASE), external_id="room-1", types=["SSN"], chunk_seconds=0.02,
+            redact_options={"payment_segment": False},
             fetch_transcript=True, on_result=results.append, clock=lambda: T0,
         )
         rec.start()
@@ -63,6 +64,7 @@ async def test_records_two_aligned_channels_and_finalizes():
     assert again is result and results == [result]
     assert json.loads(r["create"].calls.last.request.content) == {
         "format": "pcm16", "sampleRateHz": 16000, "channels": 2, "externalId": "room-1", "types": ["SSN"],
+        "paymentSegment": False,
     }
     assert len(uploaded["0"]) == (320 + 320 + 160) * 2  # third frame trimmed to its new 10 ms
     lead = 1600 * 2  # 100 ms of silence before the agent spoke
