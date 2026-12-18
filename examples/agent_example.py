@@ -57,9 +57,9 @@ def show_grade(result) -> None:
 @server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
     caller = await ctx.wait_for_participant()
-    # One firewall session per room (your server names the room), and the caller's own stable id:
-    # the identity your token server gave them, so per-person checks follow the person.
-    firewall = AutessaFirewall(session_id=ctx.room.name, subject_id=caller.identity)
+    # One firewall session per call: the room's sid is unique, its name can be used again. The subject is the
+    # identity your token server gave the caller, so verification and per-person checks follow the person.
+    firewall = AutessaFirewall(session_id=await ctx.room.sid, subject_id=caller.identity)
     recorder = AutessaRecorder(
         external_id=ctx.room.name,
         types=["CARD_NUMBER", "CARD_CVV", "SSN"],

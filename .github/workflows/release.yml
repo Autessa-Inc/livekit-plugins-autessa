@@ -1,0 +1,55 @@
+# Publishes new package versions when a release tag (vX.Y.Z) reaches this repo, or when run by hand on one.
+# Versions already on the registry are skipped. Every publish waits for an approval on the "release" environment.
+# Kept in autessa-oss (templates/release/livekit-plugins-autessa) and added to the public repo by `public_copy.py sync`; it is never
+# in livekit-plugins-autessa-internal. Setup and the release steps: autessa-oss docs/RELEASING.md.
+name: release
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  build-python:
+    # Only the public repo itself, and only on a tag: forks and the internal copy never get here.
+    if: ${{ github.repository == 'Autessa-Inc/livekit-plugins-autessa' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build
+        run: |
+          python -m pip install --upgrade build twine
+          for dir in .; do python -m build "$dir" --outdir dist; done
+          python -m twine check --strict dist/*
+      - name: Check the tag matches the version
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          for f in dist/*.whl; do
+            v=$(basename "$f" | cut -d- -f2)
+            if [ "$v" != "$want" ]; then echo "::error::$(basename "$f") is version $v, but the tag is $GITHUB_REF_NAME."; exit 1; fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dist
+          path: dist/
+  pypi:
+    needs: build-python
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+    permissions:
+      id-token: write   # PyPI trusted publishing: no token is stored anywhere
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true

@@ -2,11 +2,25 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
-## 0.1.1 (unreleased)
+## 0.2.0 (2026-12-16)
+
+- The firewall plugin follows the server's instructions at every step. The texts come from the policy: the agent says its reply, and the model gets "This can't be done.", "Result removed by policy." or the note that a call is waiting for approval as the tool's result (not a `ToolError`). An action or instruction the plugin doesn't know stops the step.
+- After a person passes a challenge, the same message or tool call is checked again, once, and only the new answer counts.
+- A tool call that needs approval runs when the same call is made again after an admin approved it.
+- Session ids are signed. `AutessaFirewall` takes `session_secret` and `session_environment`; without a secret the API key needs `AAF_SESSION_START`. An id the firewall can't use (a placeholder, or too short or long) raises when you make the `AutessaFirewall`. The examples use the room's `sid`, because a room name can be used again.
+- Added `gated_tools`, `sensitive_tools` and `tool_types`, sent with each tool call and result. `tool_server` is sent with them too.
+- A caller who hangs up while a message is checked no longer leaves an error in the log when the message is stopped.
+- Added `AutessaFirewall.start_session()`. The agent calls it when it starts, so the first message doesn't wait for a session.
+- `fail_open=True` applies only when Autessa can't be reached, is overloaded, fails or times out. An answer that isn't a verdict, and a refused session, always stop the step.
+- Removed `on_duress` and everything that depended on it. For alerts, poll `events()` from a separate job with its own `AAF_MONITOR` key.
+- Removed `approval_message`, `failed_challenge_message` and `tool_blocked_message`. `blocked_message` is used only when the server sends no reply.
+- Needs `autessa-firewall`, `autessa-redact`, `autessa-evals` and `autessa-cards` 0.2.
+
+## 0.1.1 (2026-12-17)
 
 - `AutessaRecorder` takes `redact_options`, which passes any other redaction option, such as `payment_segment`, `keep` or `tuning`. Needs `autessa-redact` 0.1.1 or later.
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 Initial release.
 

@@ -1,0 +1,3 @@
+# Internal test cases: kept out of source archives.
+tests/scenarios export-ignore
+tests/test_scenarios.py export-ignore

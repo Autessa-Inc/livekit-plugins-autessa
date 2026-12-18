@@ -1,6 +1,6 @@
 # Copyright 2026 Autessa, Inc.
 # SPDX-License-Identifier: Apache-2.0
-"""The pinned autessa-firewall core is one without the removed inspect ``overrides``."""
+"""Checks never send ``overrides``, a field inspect doesn't take."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ async def test_no_overrides_are_sent():
     with respx.mock(assert_all_called=False) as router:
         router.post("https://aaf.test/clients/aaf/inspect").mock(side_effect=answer)
         client = AsyncFirewall("k:s", base_url="https://aaf.test")
-        guard = AutessaFirewall(firewall=client, session_id="room-1")
+        guard = AutessaFirewall(firewall=client, session_id="aafs1.test.signed.1.sig")
         await guard.inspect("USER_INPUT", text="Where is my order?")
         await guard.guard_tool(lookup_order)(order_id="1042")
         await guard.check_tools([lookup_order])

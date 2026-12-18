@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import enum
 import functools
@@ -12,33 +13,36 @@ import hashlib
 import inspect
 import json
 import uuid
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from livekit.agents import Agent, AgentTask, RunContext, llm
 from livekit.agents.llm import StopResponse
 
-from autessa.core import AutessaError, ConfigError
-from autessa.firewall import AsyncFirewall, InspectResult, withheld_tool_names
+from autessa.core import AutessaError
+from autessa.firewall import (
+    DEFAULT_SAFE_REPLY,
+    AsyncFirewall,
+    Decision,
+    InspectResult,
+    check_conversation_id,
+    decide,
+    fail_mode_applies,
+    withheld_tool_names,
+)
 
 from .log import logger
 
 __all__ = ["AutessaFirewall", "AutessaFirewallAgent", "tool_definitions_from"]
 
-DEFAULT_BLOCKED_MESSAGE = "Sorry, I can't help with that."
-DEFAULT_APPROVAL_MESSAGE = "I need a person to approve that first. Is there anything else I can help with?"
 DEFAULT_VERIFIED_MESSAGE = "Thanks, you're verified."
-DEFAULT_FAILED_MESSAGE = "Sorry, I couldn't verify you."
-REMOVED_PLACEHOLDER = "[message removed by the firewall]"
-DEFAULT_TOOL_BLOCKED_MESSAGE = "The Autessa firewall stopped this tool call."
-WITHHELD_RESULT = "This tool result was withheld by the Autessa firewall."
-#: What the model is told when a tool call or its result is stopped under duress, or when the duress word
-#: answers a challenge at a tool call (and what the agent says
-#: instead of answering a message the duress word answered): the same answer an Autessa agent gives. No code
-#: and no reason, so nothing reveals the duress.
-DURESS_TOOL_RESULT = "That isn't available right now."
 DEFAULT_CHALLENGE_PROMPT = "Before I go on, I need to verify you."
+
+#: A check that couldn't be made: what it guards is stopped, as for a BLOCK.
+_UNCHECKED = InspectResult.model_validate({"action": "BLOCK", "enforced": True, "reasons": ["FIREWALL_ERROR"]})
+#: What stays in the history in place of a stopped message, or of the answer to a challenge.
+REMOVED_PLACEHOLDER = decide(_UNCHECKED, phase="USER_INPUT").tombstone or "[message removed by policy]"
 
 Callback = Callable[..., Awaitable[None] | None]
 
@@ -76,22 +80,6 @@ def tool_definitions_from(tools: Sequence[Any], *, server: str | None = None) ->
             d["server"] = server
         out.append(d)
     return out
-
-
-def _setup_problem(err: BaseException) -> bool:
-    """True when a failed check is a setup problem, which ``fail_open`` never covers.
-
-    That is no API key or one Autessa rejects (401), a key without the
-    permission (403), an account out of credit (402), or a request Autessa
-    refuses (400, 422 and other 4xx, such as the 404 of a wrong base URL).
-    Only an Autessa that can't answer follows ``fail_open``: no connection, a
-    timeout, a 5xx, a rate limit that outlasted the retries, or an answer that
-    can't be read.
-    """
-    if isinstance(err, ConfigError):
-        return True
-    status = err.status if isinstance(err, AutessaError) else 0
-    return 400 <= status < 500 and status not in (408, 429)
 
 
 def _chunk_text(chunk: Any) -> str:
@@ -181,6 +169,11 @@ def _redacted(result: InspectResult) -> str | None:
     return result.redacted_text
 
 
+def _tool_text(d: Decision, phase: str) -> str:
+    """What the model gets as the tool's result when its call or result is stopped."""
+    return d.tool_result or decide(_UNCHECKED, phase=phase).tool_result or ""
+
+
 def _without_text(chunk: Any) -> Any:
     """A held chunk with its text taken out (its tool calls kept), or None when it carries nothing else."""
     if isinstance(chunk, str):
@@ -221,9 +214,22 @@ class _Outcome:
 
     stop: bool = False
     say: list[str] = field(default_factory=list)
+    #: What the history keeps in place of a stopped message.
+    tombstone: str = REMOVED_PLACEHOLDER
+    #: The message to answer now that the person is verified.
     replay: str | None = None
     #: The message with personal data masked, to pass on in place of the original.
     redacted: str | None = None
+
+
+@dataclass
+class _Waiting:
+    """A user message that waits for the answer to a challenge."""
+
+    challenge_id: str
+    text: str
+    #: What the agent says when the person doesn't pass.
+    reply: str
 
 
 class AutessaFirewall:
@@ -239,44 +245,48 @@ class AutessaFirewall:
     withheld; every check is still recorded and reported to ``on_result``.
 
     Args:
-        session_id: Your conversation id (for example ``ctx.room.name``).
-            LiveKit has no thread id, so a random UUID is made for each
-            conversation when it is left out.
+        session_id: Your conversation id: one per call, never used again. A
+            random one is made when it is left out. Don't pass a room name
+            that is used for more than one call; ``await ctx.room.sid`` is
+            unique. An id the firewall can't use (a placeholder, or too short
+            or long) raises ``ValidationError`` here.
         firewall: An ``AsyncFirewall``; otherwise one is made from ``api_key``
-            (or ``AUTESSA_API_KEY``) and ``policy_name``.
-        subject_id: Your stable id for the user.
-        blocked_message: What the agent says instead of blocked text.
+            (or ``AUTESSA_API_KEY``), ``policy_name``, ``session_secret`` and
+            ``session_environment``.
+        session_secret: Signs the session id here instead of asking Autessa
+            for a signed one (or ``AUTESSA_SESSION_SECRET``).
+        session_environment: ``PRODUCTION`` or ``SANDBOX``, when your key can
+            use more than one.
+        subject_id: Your stable id for the person, sent with every check.
+            Nobody can be verified without it.
+        blocked_message: What the agent says instead of a stopped message or
+            reply when the server sends no reply of its own.
+        verified_message: What the agent says when the person passes a
+            challenge on a message. ``None`` says nothing.
         check_output: Also check the agent's replies (holds each reply until
             the LLM finishes it).
-        fail_open: When Autessa can't answer a check (it can't be reached,
-            fails with a server error, sends an answer that can't be read, or
-            takes longer than ``timeout``), let the message through (True) or
-            treat it as blocked (False, the default). A setup problem is
-            treated as blocked even with True, and logged with what to fix: no
-            API key or one Autessa rejects, a key without the firewall
-            permission, an account out of credit, or a request Autessa refuses.
+        tool_server: The name of the MCP server the tools come from, sent with
+            their definitions, calls and results. Leave it out for tools of
+            your own app.
+        gated_tools: Names of the tools that need a verified person.
+        sensitive_tools: Names of the tools that return sensitive records.
+        tool_types: The kind of each tool, for example
+            ``{"send_invoice": "SEND_EMAIL"}``. These three can only add
+            protection: when your policy has a setting for the tool, the
+            policy's is used.
+        fail_open: What happens when Autessa can't be reached, is overloaded,
+            fails, or takes longer than ``timeout``: the step goes ahead
+            (True) or is stopped (False, the default). Any other failed check
+            stops the step even with True: a refused key, session or request,
+            an answer that isn't a verdict, or the second check after the
+            person passed a challenge.
         timeout: Seconds to wait for each firewall check (default 3, so a slow
-            check never leaves a caller in silence for long). A check that
-            takes longer counts as a failed check and follows ``fail_open``.
-            ``None`` waits as long as the client does.
-        challenge_tool_calls: When a tool call needs the person to verify
-            (an enforced CHALLENGE at TOOL_CALL), ask them by voice, the same
-            way as for a message, and run the tool only if they pass (True, the
-            default). False refuses the call with ``ToolError``, as before.
+            check never leaves a caller in silence for long). ``None`` waits
+            as long as the client does.
+        challenge_tool_calls: When a tool call needs the person to verify, ask
+            them by voice, the same way as for a message (True, the default).
+            False stops the call without asking.
         on_result: Called with ``(phase, result)`` after every check.
-        on_duress: Called with ``(result)`` when the user gives a duress signal.
-            The conversation carries on normally; the user is never told. When
-            the duress word answers a challenge, it is called with the
-            challenge's verify response. The challenge sounds passed, but what
-            it guarded doesn't happen: at a tool call the tool doesn't run and
-            the model gets only :data:`DURESS_TOOL_RESULT`; on a message the
-            agent says the usual ``verified_message``, then
-            :data:`DURESS_TOOL_RESULT`, and the message isn't answered. For the
-            rest of the session, as in an Autessa agent, a later challenge is
-            not asked (the same answer is given instead) and the tool the
-            duress challenge guarded never runs. An enforced ``DURESS`` at a
-            tool call doesn't run the tool, and at a tool result withholds
-            the result; the model gets only :data:`DURESS_TOOL_RESULT`.
     """
 
     def __init__(
@@ -286,162 +296,150 @@ class AutessaFirewall:
         firewall: AsyncFirewall | None = None,
         api_key: str | None = None,
         policy_name: str | None = None,
+        session_secret: str | None = None,
+        session_environment: Literal["PRODUCTION", "SANDBOX"] | None = None,
         subject_id: str | None = None,
-        blocked_message: str = DEFAULT_BLOCKED_MESSAGE,
-        approval_message: str = DEFAULT_APPROVAL_MESSAGE,
+        blocked_message: str = DEFAULT_SAFE_REPLY,
         verified_message: str | None = DEFAULT_VERIFIED_MESSAGE,
-        failed_challenge_message: str = DEFAULT_FAILED_MESSAGE,
         check_output: bool = True,
         tool_server: str | None = None,
+        gated_tools: Collection[str] = (),
+        sensitive_tools: Collection[str] = (),
+        tool_types: Mapping[str, str] | None = None,
         fail_open: bool = False,
         timeout: float | None = 3.0,
-        tool_blocked_message: str = DEFAULT_TOOL_BLOCKED_MESSAGE,
         challenge_tool_calls: bool = True,
         on_result: Callback | None = None,
-        on_duress: Callback | None = None,
     ) -> None:
         if timeout is not None and timeout <= 0:
             raise ValueError("timeout must be more than 0, or None.")
+        self.session_id = str(uuid.uuid4()) if session_id is None else check_conversation_id(session_id)
         self._owns_client = firewall is None
-        self.firewall = firewall or AsyncFirewall(api_key, policy_name=policy_name)
+        self.firewall = firewall or AsyncFirewall(
+            api_key, policy_name=policy_name, session_secret=session_secret, session_environment=session_environment
+        )
         self.timeout = timeout
-        self.session_id = session_id or str(uuid.uuid4())
         self.subject_id = subject_id
         self.blocked_message = blocked_message
-        self.approval_message = approval_message
         self.verified_message = verified_message
-        self.failed_challenge_message = failed_challenge_message
         self.check_output = check_output
         self.tool_server = tool_server
+        self.gated_tools = frozenset(gated_tools)
+        self.sensitive_tools = frozenset(sensitive_tools)
+        self.tool_types = dict(tool_types or {})
         self.fail_open = fail_open
-        self.on_result = on_result
-        self.on_duress = on_duress
-        self._challenge_id: str | None = None
-        self._pending_text: str | None = None
-        self._tools_fingerprint: str | None = None
-        self.tool_blocked_message = tool_blocked_message
         self.challenge_tool_calls = challenge_tool_calls
+        self.on_result = on_result
         #: Tool names the last TOOL_DEFINITIONS check said to withhold.
         self.withheld_tools: set[str] = set()
+        self._waiting: _Waiting | None = None
+        self._tools_fingerprint: str | None = None
         self._checked_messages: set[str] = set()
-        self._approved: list[str] = []
-        #: The duress word answered a challenge in this session: from then on, a challenge is not asked
-        #: and the tools in :attr:`_duress_tools` (the ones a duress challenge guarded) never run.
-        self._duress = False
-        self._duress_tools: set[str] = set()
         self._background: set[asyncio.Task[Any]] = set()
         self._tools_lock = asyncio.Lock()
 
-    async def inspect(self, phase: str, **fields: Any) -> InspectResult:
-        """Run one check. Errors and timeouts are logged and become BLOCK.
+    async def start_session(self) -> None:
+        """Get the signed session id ahead of the first check, so the person's first message doesn't wait for it.
 
-        With ``fail_open=True`` a check Autessa can't answer becomes ALLOW
-        instead; a setup problem (a missing or rejected key, for example)
-        stays BLOCK.
+        An error is left to that check, which tries again.
         """
+        with contextlib.suppress(AutessaError, asyncio.TimeoutError):
+            await asyncio.wait_for(self.firewall.sessions.get(self.session_id, self.subject_id), timeout=self.timeout)
+
+    async def inspect(self, phase: str, **fields: Any) -> InspectResult:
+        """Run one check. One that can't be made is logged and becomes BLOCK.
+
+        With ``fail_open=True`` it becomes ALLOW instead, but only when Autessa
+        couldn't be reached, timed out, was overloaded or failed.
+        """
+        return await self._inspect(phase, self.fail_open, **fields)
+
+    async def _inspect_again(self, phase: str, **fields: Any) -> InspectResult:
+        """Check a step again after the person passed. Passing alone never runs it, so ``fail_open`` doesn't apply."""
+        return await self._inspect(phase, False, **fields)
+
+    async def _inspect(self, phase: str, fail_open: bool, **fields: Any) -> InspectResult:
         try:
             result = await asyncio.wait_for(
                 self.firewall.inspect(self.session_id, phase, subject_id=self.subject_id, **fields),  # type: ignore[arg-type]
                 timeout=self.timeout,
             )
-        except asyncio.TimeoutError:
-            logger.error("Autessa firewall check failed (%s): no answer within %g seconds", phase, self.timeout)
-            result = self._fallback()
-        except (AutessaError, ValueError) as err:
-            if _setup_problem(err):
-                logger.error(
-                    "Autessa firewall check failed (%s): %s The check counts as blocked%s until this is fixed.",
-                    phase,
-                    err,
-                    " even with fail_open=True" if self.fail_open else "",
-                )
-                result = self._fallback(setup_problem=True)
-            else:
-                logger.error("Autessa firewall check failed (%s): %s", phase, err)
-                result = self._fallback()
+        except (AutessaError, ValueError, asyncio.TimeoutError) as err:
+            passes = fail_open and fail_mode_applies(err)
+            why = str(err) or "no answer in time."
+            logger.error(
+                "Autessa firewall check failed (%s): %s The step %s.", phase, why, "goes ahead" if passes else "is stopped"
+            )
+            result = _UNCHECKED.model_copy(update={"action": "ALLOW"}) if passes else _UNCHECKED
         if self.on_result is not None:
             await _maybe_await(self.on_result(phase, result))
-        if result.duress and self.on_duress is not None:
-            await _maybe_await(self.on_duress(result))
         return result
 
-    def _fallback(self, *, setup_problem: bool = False) -> InspectResult:
-        allow = self.fail_open and not setup_problem
-        return InspectResult(action="ALLOW" if allow else "BLOCK", enforced=True, reasons=["FIREWALL_ERROR"])
+    def _reply(self, result: InspectResult, d: Decision) -> str:
+        """What the person hears instead of a stopped message or reply."""
+        sent = d.reply if result.safe_reply or d.reply != DEFAULT_SAFE_REPLY else None
+        return sent or self.blocked_message
 
-    async def _verify_answer(self, challenge_id: str, answer: str) -> tuple[str, Any]:
-        """Send a challenge answer straight to verify. Returns ``(status, verify response)``.
+    async def _verify_answer(self, challenge_id: str, answer: str) -> str:
+        """Send a challenge answer straight to verify, and return its status.
 
-        The answer goes only to the firewall, never to the model. A verify call
-        that fails or times out counts as ``FAILED`` (with no response).
+        The answer goes only to the firewall, never to the model or a log. A
+        verify call that fails or times out counts as ``FAILED``.
         """
         try:
             verdict = await asyncio.wait_for(
                 self.firewall.challenge.verify(challenge_id, answer, transcript=answer), timeout=self.timeout
             )
-        except asyncio.TimeoutError:
-            logger.error("Autessa challenge check failed: no answer within %g seconds", self.timeout)
-            return "FAILED", None
-        except (AutessaError, ValueError) as err:
-            logger.error("Autessa challenge check failed: %s", err)
-            return "FAILED", None
-        return verdict.status or "FAILED", verdict
-
-    async def _note_duress(self, response: Any, tool_name: str | None = None) -> None:
-        """The duress word answered a challenge: remember it for the rest of the session and tell ``on_duress``."""
-        self._duress = True
-        if tool_name:
-            self._duress_tools.add(tool_name)
-        if self.on_duress is not None:
-            await _maybe_await(self.on_duress(response))
+        except (AutessaError, ValueError, asyncio.TimeoutError) as err:
+            # Not the error's message: it could quote the answer.
+            logger.error("Autessa challenge check failed: %s", getattr(err, "code", None) or type(err).__name__)
+            return "FAILED"
+        return verdict.status or "FAILED"
 
     async def _screen(self, text: str, *, early: bool = False) -> _Outcome:
         """Check one user message (or a challenge answer) and decide what happens.
 
         ``early`` is a spoken turn checked before it ends (LiveKit's preemptive
-        generation): the check runs, but no challenge is started or answered,
-        because the turn's final message still comes to ``on_user_turn_completed``.
+        generation): nobody can be asked to verify yet, because the turn's
+        final message would be taken as the answer.
         """
-        if self._approved and text in self._approved:
-            if not early:
-                self._approved.remove(text)  # the request a passed challenge replays
-            return _Outcome()
-        if self._challenge_id and not early:
-            status, response = await self._verify_answer(self._challenge_id, text)
-            if status == "PENDING":
-                return _Outcome(stop=True)
-            self._challenge_id = None
-            pending, self._pending_text = self._pending_text, None
-            if status == "PASSED":
-                say = [self.verified_message] if self.verified_message else []
-                if response is not None and getattr(response, "duress", None):
-                    # The duress word: it sounds like any pass, but the request it guarded isn't answered.
-                    await self._note_duress(response)
-                    return _Outcome(stop=True, say=[*say, DURESS_TOOL_RESULT])
-                if pending:
-                    self._approved.append(pending)
-                return _Outcome(stop=True, say=say, replay=pending)
-            return _Outcome(stop=True, say=[self.failed_challenge_message])
+        if self._waiting and not early:
+            return await self._answered(self._waiting, text)
         result = await self.inspect("USER_INPUT", text=text)
-        if result.needs_challenge and self._duress:
-            # After the duress word nothing protected goes ahead, and nobody is asked again.
-            return _Outcome(stop=True, say=[DURESS_TOOL_RESULT])
-        if result.needs_challenge and result.challenge and result.challenge.challenge_id:
-            if early:
-                # Asked from on_user_turn_completed when the turn ends; a challenge started now would
-                # take that final message (this same request) as its answer.
-                return _Outcome(stop=True)
-            self._challenge_id = result.challenge.challenge_id
-            self._pending_text = _redacted(result) or text  # replayed once verified, masked when the server masked it
-            return _Outcome(stop=True, say=[result.challenge.prompt or result.reply_or("Before I go on, I need to verify you.")])
-        if result.blocked:
-            return _Outcome(stop=True, say=[result.reply_or(self.blocked_message)])
-        if result.needs_approval:
-            return _Outcome(stop=True, say=[self.approval_message])
-        if result.stops:
-            # A challenge with no id can't be asked or verified, so the message is refused like a blocked one.
-            return _Outcome(stop=True, say=[result.reply_or(self.blocked_message)])
-        return _Outcome(redacted=_redacted(result))
+        d = decide(result, phase="USER_INPUT", can_verify=not early)
+        if d.proceed:
+            return _Outcome(redacted=_redacted(result))
+        stopped = decide(result, phase="USER_INPUT")
+        reply = self._reply(result, stopped)
+        if d.hold and d.hold.id:
+            self._waiting = _Waiting(d.hold.id, text, reply)
+            reply = self._prompt(result)
+        return _Outcome(stop=True, say=[reply], tombstone=stopped.tombstone or REMOVED_PLACEHOLDER)
+
+    async def _answered(self, waiting: _Waiting, answer: str) -> _Outcome:
+        """Verify the answer. After a pass, check the message it guards again: only that answer counts."""
+        status = await self._verify_answer(waiting.challenge_id, answer)
+        if status == "PENDING":
+            return _Outcome(stop=True)
+        self._waiting = None
+        if status != "PASSED":
+            return _Outcome(stop=True, say=[waiting.reply])
+        result = await self._inspect_again("USER_INPUT", text=waiting.text)
+        d = decide(result, phase="USER_INPUT")
+        say = [self.verified_message] if self.verified_message else []
+        if not d.proceed:
+            return _Outcome(stop=True, say=[*say, self._reply(result, d)])
+        return _Outcome(stop=True, say=say, replay=_redacted(result) or waiting.text)
+
+    @staticmethod
+    def _prompt(result: InspectResult) -> str:
+        return (result.challenge.prompt if result.challenge else None) or DEFAULT_CHALLENGE_PROMPT
+
+    async def _answer_now(self, agent: Agent, text: str) -> None:
+        """Have the agent answer a message that has been checked already."""
+        message = llm.ChatMessage(role="user", content=[text])
+        self._checked_messages.add(message.id)
+        await _maybe_await(agent.session.generate_reply(user_input=message))
 
     async def check_user_turn(self, agent: Agent, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
         """Check what the user just said. Call it from ``Agent.on_user_turn_completed``.
@@ -462,12 +460,14 @@ class AutessaFirewall:
             if outcome.redacted:
                 new_message.content = [outcome.redacted]
             return
-        new_message.content = [REMOVED_PLACEHOLDER]  # stopped messages and answers never stay in the history
-        session = agent.session
-        for line in outcome.say:
-            await _maybe_await(session.say(line))
-        if outcome.replay:
-            await _maybe_await(session.generate_reply(user_input=outcome.replay))
+        new_message.content = [outcome.tombstone]  # stopped messages and answers never stay in the history
+        try:
+            for line in outcome.say:
+                await _maybe_await(agent.session.say(line))
+            if outcome.replay:
+                await self._answer_now(agent, outcome.replay)
+        except RuntimeError as err:  # the session closed: the caller hung up during the check
+            logger.info("Autessa firewall had no session left to answer in: %s", err)
         raise StopResponse()
 
     async def check_typed_turn(self, agent: Agent | None, chat_ctx: llm.ChatContext) -> str | None:
@@ -499,7 +499,7 @@ class AutessaFirewall:
         if not text.strip():
             return None
         early = _spoken_turn_not_finished()
-        if early and self._challenge_id:
+        if early and self._waiting:
             message.content = [REMOVED_PLACEHOLDER]
             return ""  # the challenge answer: verified when the turn ends, never given to the LLM
         outcome = await self._screen(text, early=early)
@@ -507,14 +507,9 @@ class AutessaFirewall:
             if outcome.redacted:
                 message.content = [outcome.redacted]
             return None
-        message.content = [REMOVED_PLACEHOLDER]  # stopped messages and answers never stay in the history
+        message.content = [outcome.tombstone]  # stopped messages and answers never stay in the history
         if outcome.replay and agent is not None:
-            replay = outcome.replay
-
-            async def _replay() -> None:
-                await _maybe_await(agent.session.generate_reply(user_input=replay))
-
-            task = asyncio.ensure_future(_replay())
+            task = asyncio.ensure_future(self._answer_now(agent, outcome.replay))
             self._background.add(task)  # keep a reference until it is done
             task.add_done_callback(self._background.discard)
         return " ".join(outcome.say)
@@ -522,11 +517,10 @@ class AutessaFirewall:
     async def guard_llm_output(self, stream: AsyncIterable[Any] | Any) -> AsyncIterator[Any]:
         """Hold the LLM's reply until it ends, check it as FINAL_RESPONSE, then pass it on (or replace it).
 
-        A blocked or challenged reply is never spoken: it is replaced with the
-        policy's reply, else ``blocked_message``; a reply waiting for approval
-        is replaced with ``approval_message``. When the firewall masked personal data in the reply (``redacted_text``),
-        the masked text is spoken in place of the original (tool calls in the
-        reply are kept).
+        A stopped reply is never spoken: the policy's reply is, else
+        ``blocked_message``. When the firewall masked personal data in the
+        reply (``redacted_text``), the masked text is spoken in place of the
+        original (tool calls in the reply are kept).
         """
         stream = await _maybe_await(stream)
         if stream is None:
@@ -548,13 +542,9 @@ class AutessaFirewall:
                 yield chunk
             return
         result = await self.inspect("FINAL_RESPONSE", text=reply)
-        if result.needs_approval:
-            yield self.approval_message
-            return
-        if result.stops:
-            # Blocked or asking the person to verify: the reply is never spoken. A challenge can't be
-            # answered here (the reply is already written), so a challenged reply is replaced like a blocked one.
-            yield result.reply_or(self.blocked_message)
+        d = decide(result, phase="FINAL_RESPONSE")
+        if not d.proceed:
+            yield self._reply(result, d)
             return
         redacted = _redacted(result)
         if redacted:
@@ -571,8 +561,7 @@ class AutessaFirewall:
         """Check tool definitions (TOOL_DEFINITIONS) when they change. Returns the result, or None if unchanged.
 
         :attr:`withheld_tools` is then the names to withhold: the tools the
-        firewall names (``withheld_tools`` or a blocking finding's
-        ``tool_name``), all of them only when it stops and names none, and
+        firewall names, all of them only when it stops and names none, and
         none in monitor mode.
         """
         defs = tool_definitions_from(tools, server=self.tool_server)
@@ -590,23 +579,16 @@ class AutessaFirewall:
     def guard_tool(self, tool: Any) -> Any:
         """Wrap a LiveKit function tool so each call is checked (TOOL_CALL) and each result too (TOOL_RESULT).
 
-        A stopped call raises ``ToolError`` (the model is told it was stopped)
-        and the tool never runs. A call that needs the person to verify
-        (CHALLENGE) waits while the agent asks them, the same way as for a
-        message: their answer goes straight to the firewall, never to the
-        model, and is removed from the history. If they pass, the tool runs;
-        if not, ``ToolError`` with ``failed_challenge_message``, and the tool
-        never runs. If they give the duress word, the tool doesn't run and the
-        model gets only :data:`DURESS_TOOL_RESULT`; for the rest of the session
-        that tool, and any call the firewall challenges, gets the same answer
-        without running or asking. An enforced ``DURESS`` at the call doesn't
-        run the tool, and at the result withholds it: the model gets only
-        :data:`DURESS_TOOL_RESULT`. A stopped result is replaced with a short
-        notice, so the model never sees it; a result in which the firewall
-        masked personal data (``redacted_text``) is given to the model masked. A call to a tool in
-        :attr:`withheld_tools` is refused the same way, without running it
-        (it waits for a tool-definitions check still in flight). Other tools
-        are returned as is.
+        A stopped call never runs the tool; the model gets the decision's short
+        text as the tool's result. One that waits for an admin's approval says
+        so: once approved, the same call made again runs. A call that needs the
+        person to verify waits while the agent asks them, the same way as for a
+        message. If they pass, the call is checked again and only the new
+        answer counts. A stopped result is replaced with a short text too, and
+        one in which the firewall masked personal data (``redacted_text``) is
+        given to the model masked. A call to a tool in :attr:`withheld_tools`
+        is stopped without a check (it waits for a tool-definitions check still
+        in flight). Other tools are returned as is.
         """
         info = getattr(tool, "info", None)
         name = getattr(info, "name", None)
@@ -619,61 +601,60 @@ class AutessaFirewall:
             async with self._tools_lock:  # let a definitions check in flight finish first
                 withheld = name in self.withheld_tools
             if withheld:
-                raise llm.ToolError(self.tool_blocked_message)
-            call_args = _call_arguments(tool, args, kwargs, raw=raw)
-            verdict = await self.inspect("TOOL_CALL", tool_name=name, args=_jsonable(call_args))
-            if verdict.duress:
-                # Enforced DURESS at the call: the tool doesn't run, and the model hears only that it isn't
-                # available. Checked directly, not through ``stops``, which is False for DURESS in the
-                # autessa-firewall versions this plugin supports.
-                return DURESS_TOOL_RESULT
-            if self._duress and (verdict.needs_challenge or name in self._duress_tools):
-                # After the duress word, as in an Autessa agent: the tool it guarded never runs (even if the
-                # firewall now allows it), and a challenge is not asked again. The model hears only this.
-                return DURESS_TOOL_RESULT
-            challenge = verdict.challenge if verdict.needs_challenge else None
-            if challenge is not None and challenge.challenge_id and self.challenge_tool_calls:
-                # Ask the person, as for a message; the tool waits for their answer.
-                prompt = challenge.prompt or verdict.reply_or(DEFAULT_CHALLENGE_PROMPT)
-                status, response = await self._challenge_at_tool_call(challenge.challenge_id, prompt)
-                if response is not None and getattr(response, "duress", None):
-                    # The duress word: the tool doesn't run, and the model hears only that it isn't available.
-                    await self._note_duress(response, name)
-                    return DURESS_TOOL_RESULT
-                if status != "PASSED":
-                    raise llm.ToolError(self.failed_challenge_message)
-                # Passed: this verified call runs now, without a second TOOL_CALL check.
-            elif verdict.stops:
-                raise llm.ToolError(verdict.reply_or(self.tool_blocked_message))
+                return _tool_text(decide(_UNCHECKED, phase="TOOL_CALL"), "TOOL_CALL")
+            call_args = _jsonable(_call_arguments(tool, args, kwargs, raw=raw))
+            d = await self._check_tool_call(name, call_args)
+            if not d.proceed:
+                return _tool_text(d, "TOOL_CALL")
             output = await _maybe_await(tool(*args, **kwargs))
-            verdict = await self.inspect("TOOL_RESULT", tool_name=name, result=_jsonable(output))
-            if verdict.duress:
-                # Enforced DURESS at the result (it would disclose records in a duress conversation):
-                # the result is withheld, and the model hears only that it isn't available.
-                return DURESS_TOOL_RESULT
-            if verdict.stops:
-                return WITHHELD_RESULT
-            return _redacted(verdict) or output
+            result = await self.inspect("TOOL_RESULT", result=_jsonable(output), **self._tool_fields(name))
+            d = decide(result, phase="TOOL_RESULT")
+            if not d.proceed:
+                return _tool_text(d, "TOOL_RESULT")
+            return _redacted(result) or output
 
         wrapped = type(tool)(guarded, info)
         wrapped._autessa_guarded = True  # type: ignore[attr-defined]
         return wrapped
 
-    async def _challenge_at_tool_call(self, challenge_id: str, prompt: str) -> tuple[str, Any]:
-        """Ask the person to verify from inside a tool call. Returns ``(status, verify response)``.
+    def _tool_fields(self, name: str) -> dict[str, Any]:
+        """The tool's name and what the settings say about it, for TOOL_CALL and TOOL_RESULT."""
+        fields: dict[str, Any] = {"tool_name": name}
+        if self.tool_server:
+            fields["tool_server"] = self.tool_server
+        if name in self.tool_types:
+            fields["tool_type"] = self.tool_types[name]
+        if name in self.gated_tools:
+            fields["tool_gated"] = True
+        if name in self.sensitive_tools:
+            fields["tool_disclosure"] = {"sensitive": True}
+        return fields
+
+    async def _check_tool_call(self, name: str, args: Any) -> Decision:
+        fields = {"args": args, **self._tool_fields(name)}
+        result = await self.inspect("TOOL_CALL", **fields)
+        d = decide(result, phase="TOOL_CALL", can_verify=self.challenge_tool_calls, can_approve=True)
+        if d.hold and d.hold.kind == "VERIFY":
+            if d.hold.id and await self._passes_challenge(d.hold.id, self._prompt(result)):
+                result = await self._inspect_again("TOOL_CALL", **fields)
+            d = decide(result, phase="TOOL_CALL", can_approve=True)
+        return d
+
+    async def _passes_challenge(self, challenge_id: str, prompt: str) -> bool:
+        """Ask the person to verify from inside a tool call.
 
         Runs a LiveKit ``AgentTask`` (``_ToolChallenge``), the way LiveKit
         collects input during a tool call. When it can't run (the tool was
-        called outside a LiveKit session, or the session is closing), the
-        challenge counts as failed and the tool doesn't run.
+        called outside a LiveKit session, or the session is closing), they
+        don't pass.
         """
         task = _ToolChallenge(self, challenge_id, prompt)
         try:
             await self._run_challenge_task(task)
         except (RuntimeError, llm.ToolError) as err:
             logger.error("Autessa firewall could not ask for verification at a tool call: %s", err)
-            return "FAILED", None
-        return task.status, task.response
+            return False
+        return task.status == "PASSED"
 
     async def _run_challenge_task(self, task: _ToolChallenge) -> None:
         await task
@@ -699,7 +680,7 @@ class _ToolChallenge(AgentTask[str]):
     :meth:`AutessaFirewall.guard_tool` runs it; you don't create it yourself.
     It says the challenge prompt, then sends the person's next turn straight
     to the firewall's verify call. The LLM is never called while it runs, and
-    the answer is replaced with ``[message removed by the firewall]`` in the
+    the answer is replaced with ``[message removed by policy]`` in the
     history, so the model never sees it. It completes with the verify status
     (``PASSED``, ``FAILED`` or ``LOCKED``); on ``PENDING`` it waits for the
     next turn.
@@ -712,8 +693,6 @@ class _ToolChallenge(AgentTask[str]):
         self.prompt = prompt
         #: The verify status once the task completes (``FAILED`` until then).
         self.status = "FAILED"
-        #: The verify response that completed the task (None if verify failed).
-        self.response: Any = None
         self._answered: set[str] = set()
 
     async def on_enter(self) -> None:
@@ -736,10 +715,10 @@ class _ToolChallenge(AgentTask[str]):
         self._scrub(message)  # the answer never stays in the history
         if not text.strip():
             return
-        status, response = await self._guard._verify_answer(self._challenge_id, text)
+        status = await self._guard._verify_answer(self._challenge_id, text)
         if status == "PENDING" or self.done():
             return
-        self.status, self.response = status, response
+        self.status = status
         self.complete(status)
 
     async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
@@ -776,7 +755,7 @@ class AutessaFirewallAgent(Agent):
 
         agent = AutessaFirewallAgent(
             instructions="You help customers track orders.",
-            firewall=AutessaFirewall(session_id=ctx.room.name),
+            firewall=AutessaFirewall(subject_id=caller.identity),
         )
     """
 
@@ -839,6 +818,7 @@ class AutessaFirewallAgent(Agent):
     async def on_enter(self) -> None:
         self._hook_session_close()
         await self._tools_checked(again=True)
+        await self.autessa_firewall.start_session()  # already there when tool definitions were checked
         await super().on_enter()
 
     async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
