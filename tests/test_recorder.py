@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
+import pytest
 import respx
 from livekit import rtc
 from livekit.agents.voice import io
@@ -58,7 +60,7 @@ async def test_records_two_aligned_channels_and_finalizes():
         rec.on_user_audio(T0, frame(1))
         rec.on_user_audio(T0 + 0.02, frame(1))
         rec.on_agent_audio(T0 + 0.10, frame(2, rate=24000))  # played 100 ms in, at 24 kHz
-        rec.on_user_audio(T0 + 0.03, frame(1))  # overlaps what is already recorded: trimmed
+        rec.on_user_audio(T0 + 0.03, frame(1))  # starts early, but is new audio: kept whole
         result = await rec.finish()
         again = await rec.finish()
     assert again is result and results == [result]
@@ -66,13 +68,39 @@ async def test_records_two_aligned_channels_and_finalizes():
         "format": "pcm16", "sampleRateHz": 16000, "channels": 2, "externalId": "room-1", "types": ["SSN"],
         "paymentSegment": False,
     }
-    assert len(uploaded["0"]) == (320 + 320 + 160) * 2  # third frame trimmed to its new 10 ms
+    assert len(uploaded["0"]) == (320 + 320 + 320) * 2
     lead = 1600 * 2  # 100 ms of silence before the agent spoke
     assert uploaded["1"][:lead] == b"\x00" * lead
     assert len(uploaded["1"]) > lead  # resampled agent audio follows
     assert r["finalize"].call_count == 1
     assert result.status == "COMPLETED" and result.spans == [{"type": "SSN", "startMs": 1000, "endMs": 2500, "channel": 0}]
     assert result.transcript == {"text": "[SSN]"}
+
+
+async def test_audio_that_arrives_in_bursts_is_kept_whole():
+    """Eight 10 ms frames arrive together every 80 ms, as from a local microphone; then the caller goes quiet."""
+    uploaded = {"0": bytearray(), "1": bytearray()}
+    n = 160  # samples in 10 ms
+    sent = bytearray()
+    with respx.mock(assert_all_called=False) as router:
+        routes(router, uploaded)
+        rec = AutessaRecorder(redact=AsyncRedact("kid:sec", base_url=BASE), clock=lambda: T0)
+        rec.start()
+        for burst in range(1, 11):
+            for i in range(8):
+                data = bytes([burst * 8 + i, 1]) * n  # every frame is different
+                sent += data
+                arrived = T0 + burst * 0.08 + i * 0.0001
+                rec.on_user_audio(
+                    arrived - 0.01, rtc.AudioFrame(data=data, sample_rate=16000, num_channels=1, samples_per_channel=n)
+                )
+        rec.on_user_audio(T0 + 2.0, frame(9, ms=10))  # after a real gap, back on the clock
+        assert (await rec.finish()).status == "COMPLETED"
+    lead = 1120 * 2  # the first burst's first frame starts 70 ms in
+    assert uploaded["0"][:lead] == b"\x00" * lead
+    assert uploaded["0"][lead:lead + len(sent)] == sent
+    assert len(uploaded["0"]) == (2 * 16000 + n) * 2
+    assert not any(uploaded["0"][lead + len(sent):2 * 16000 * 2])
 
 
 async def test_nothing_recorded_and_upload_errors():
@@ -90,6 +118,22 @@ async def test_nothing_recorded_and_upload_errors():
         rec.on_user_audio(T0, frame(1))
         result = await rec.finish()
         assert result.status == "FAILED" and "Bad chunk" in result.error and r["finalize"].call_count == 0
+
+
+async def test_a_failed_upload_closes_the_temporary_audio_file():
+    uploaded = {"0": bytearray(), "1": bytearray()}
+    with respx.mock(assert_all_called=False) as router:
+        r = routes(router, uploaded)
+        r["chunk"].mock(return_value=httpx.Response(400, json={"errors": ["Bad chunk"]}))
+        rec = AutessaRecorder(redact=AsyncRedact("kid:sec", base_url=BASE), chunk_seconds=0.01, clock=lambda: T0)
+        rec.start()
+        rec.on_user_audio(T0, frame(1))
+        while rec._error is None:
+            await asyncio.sleep(0.01)
+        if not hasattr(rec._upload, "close"):
+            pytest.skip("this autessa-redact has no close()")
+        assert rec._upload._spool.closed  # during the session, not only at its end
+        assert "Bad chunk" in (await rec.finish()).error
 
 
 async def test_missing_chunks_are_resent_once_then_named():
@@ -177,4 +221,4 @@ async def test_attach_taps_session_audio_without_changing_it():
         assert "close" in session.handlers
         result = await rec.finish()
     assert result.status == "COMPLETED"
-    assert len(uploaded["0"]) >= 640  # both fake frames arrive at once, so they overlap in time
+    assert uploaded["0"].count(b"\x05\x00") == 640  # both fake frames arrive at once, and both are kept

@@ -203,11 +203,8 @@ class AutessaRecorder:
         written = self._written[channel]
         if position > written:
             self._put(channel, b"\x00\x00" * (position - written))  # silence for the gap
-        elif position < written:
-            overlap = (written - position) * 2
-            pcm = pcm[overlap:]  # already recorded; keep the timeline moving forward
-            if not pcm:
-                return
+        # A start before the end of what is recorded is not repeated audio: LiveKit stamps user frames when they
+        # arrive, so frames that arrive in a burst share a start time. Every frame is new audio; keep all of it.
         self._put(channel, pcm)
 
     def _put(self, channel: int, data: bytes) -> None:
@@ -233,8 +230,15 @@ class AutessaRecorder:
             except (AutessaError, ValueError) as err:
                 self._error = f"Could not upload session audio: {err}"
                 logger.error(self._error)
+                self._close_upload()  # nothing more is sent, so don't keep the audio until the session ends
 
     # -- finish ----------------------------------------------------------------
+
+    def _close_upload(self) -> None:
+        """Delete the upload's temporary audio file, unless finishing already did."""
+        close = getattr(self._upload, "close", None)  # older autessa-redact releases have no close()
+        if close is not None:
+            close()
 
     async def finish(self, *_: Any) -> RedactionResult:
         """Stop recording, finalize, and return the :class:`RedactionResult`. Safe to call more than once."""
@@ -249,6 +253,8 @@ class AutessaRecorder:
             result = await self._finalize()
         except Exception as err:  # noqa: BLE001 - always resolve the result
             result = RedactionResult(item_id=self._upload.item_id if self._upload else None, error=str(err))
+        finally:
+            self._close_upload()
         self.result = result
         self._finished.set_result(result)
         if self._on_result is not None:

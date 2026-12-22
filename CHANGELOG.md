@@ -2,6 +2,11 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
+## Unreleased
+
+- `AutessaRecorder` keeps all the audio when frames arrive in bursts, as they can from a local microphone. Before, it kept the first frame of a burst, dropped the others and filled the gap with silence.
+- When an upload fails during a session, `AutessaRecorder` deletes the temporary audio file right away. Needs `autessa-redact` later than 0.2.0; with 0.2.0 the file stays open until the recorder is gone.
+
 ## 0.2.0 (2026-12-16)
 
 - The firewall plugin follows the server's instructions at every step. The texts come from the policy: the agent says its reply, and the model gets "This can't be done.", "Result removed by policy." or the note that a call is waiting for approval as the tool's result (not a `ToolError`). An action or instruction the plugin doesn't know stops the step.
