@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "livekit-plugins-autessa"
-version = "0.2.0"
+version = "0.2.1"
 description = "Autessa plugin for LiveKit Agents: check conversations with the AI Application Firewall and redact recordings with SecurePass, grade finished calls with Evals, and let your agent ask to pay with Agent Cards."
 readme = "README.md"
 license = "Apache-2.0"
@@ -21,10 +21,10 @@ classifiers = [
 ]
 dependencies = [
   "livekit-agents>=1.8.10,<2",
-  "autessa-firewall>=0.2.0,<0.3",
-  "autessa-redact>=0.2.0,<0.3",
-  "autessa-evals>=0.2.0,<0.3",
-  "autessa-cards>=0.2.0,<0.3",
+  "autessa-firewall>=0.2.1,<0.3",
+  "autessa-redact>=0.2.1,<0.3",
+  "autessa-evals>=0.2.1,<0.3",
+  "autessa-cards>=0.2.1,<0.3",
 ]
 
 [project.urls]
@@ -37,7 +37,7 @@ packages = ["livekit"]
 exclude = ["tests/scenarios", "tests/test_scenarios.py"]
 
 [dependency-groups]
-dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "respx>=0.21", "autessa-firewall[testing]>=0.2.0,<0.3"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "respx>=0.21", "autessa-firewall[testing]>=0.2.1,<0.3"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

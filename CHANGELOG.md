@@ -2,7 +2,7 @@
 
 All notable changes to this package are listed here. This project uses semantic versioning.
 
-## Unreleased
+## 0.2.1 (unreleased)
 
 - `AutessaRecorder` keeps all the audio when frames arrive in bursts, as they can from a local microphone. Before, it kept the first frame of a burst, dropped the others and filled the gap with silence.
 - When an upload fails during a session, `AutessaRecorder` deletes the temporary audio file right away. Needs `autessa-redact` later than 0.2.0; with 0.2.0 the file stays open until the recorder is gone.

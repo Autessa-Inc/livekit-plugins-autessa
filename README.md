@@ -86,7 +86,7 @@ The rest of this page is the full guide: how Autessa works, every feature in dep
 
 Autessa is an enterprise platform for building, securing and running AI agents in production. You can build agents, tools, tables and apps in Autessa, or keep your own agent (here, a LiveKit agent) and use Autessa's services around it: an AI firewall, PII redaction, retrieval, messaging, phone lines, approvals, evals, payments and synthetic data.
 
-This plugin is a thin layer over the official Autessa Python SDK. It depends on four of its feature packages: `autessa-firewall`, `autessa-redact`, `autessa-evals` and `autessa-cards` (each `>=0.2.0,<0.3`), which share the core package `autessa-core`. The work happens on the Autessa platform: the plugin decides what to send and when, from LiveKit's events, and acts on the answer.
+This plugin is a thin layer over the official Autessa Python SDK. It depends on four of its feature packages: `autessa-firewall`, `autessa-redact`, `autessa-evals` and `autessa-cards` (each `>=0.2.1,<0.3`), which share the core package `autessa-core`. The work happens on the Autessa platform: the plugin decides what to send and when, from LiveKit's events, and acts on the answer.
 
 | Where | Address |
 |---|---|
@@ -901,7 +901,7 @@ Every Autessa SDK and integration connects to the Autessa platform with an Autes
 | Python | `pip install autessa-cdk` | `autessa-cdk diff --stage dev`, then `autessa-cdk deploy --stage dev` |
 | TypeScript | `npm install @autessa/cdk` | `npx autessa-cdk diff --stage dev`, then `npx autessa-cdk deploy --stage dev` |
 | Java (Maven) | `com.autessa:autessa-cdk` and the plugin `com.autessa:autessa-cdk-maven-plugin` | `mvn autessa-cdk:diff -Dautessa.stage=dev`, then `mvn autessa-cdk:deploy -Dautessa.stage=dev` |
-| Java (Gradle) | `id("com.autessa.cdk") version "0.1.0"` and `com.autessa:autessa-cdk` | `gradle autessaDiff -Pautessa.stage=dev`, then `gradle autessaDeploy -Pautessa.stage=dev` |
+| Java (Gradle) | `id("com.autessa.cdk") version "0.2.1"` and `com.autessa:autessa-cdk` | `gradle autessaDiff -Pautessa.stage=dev`, then `gradle autessaDeploy -Pautessa.stage=dev` |
 
 Docs per language: [Python](https://github.com/Autessa-Inc/autessa-python/tree/main/packages/autessa-cdk), [TypeScript](https://github.com/Autessa-Inc/autessa-js/tree/main/packages/cdk), [Java](https://github.com/Autessa-Inc/autessa-java/tree/main/autessa-cdk). A complete project to start from: [autessa-cdk-sample](https://github.com/Autessa-Inc/autessa-cdk-sample). In CI: [autessa-deploy-action](https://github.com/Autessa-Inc/autessa-deploy-action) for TypeScript and Java projects; for Python, run `autessa-cdk diff --stage dev`, then `autessa-cdk deploy --stage dev --yes` in your workflow (`--yes` because CI has no terminal to confirm the deploy in).
 
